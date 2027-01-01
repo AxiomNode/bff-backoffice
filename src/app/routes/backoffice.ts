@@ -276,7 +276,7 @@ const SERVICE_CATALOG: Array<{
 ];
 
 function normalizeAiEngineHost(raw: string): string {
-  const trimmed = raw.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  const trimmed = raw.trim().replace(/^https?:\/\//i, "");
   const withoutPath = trimmed.split("/")[0] ?? "";
   const withoutPort = withoutPath.replace(/:\d+$/, "");
 
@@ -316,8 +316,14 @@ function parseIpv4Address(host: string): number | null {
     return null;
   }
 
+  // Canonical decimal only: fetch() reads a leading zero as octal and "0x" as hex,
+  // which would connect to a different address than the one checked here.
+  if (octets.some((part) => !/^(0|[1-9]\d{0,2})$/.test(part))) {
+    return null;
+  }
+
   const numbers = octets.map((part) => Number(part));
-  if (numbers.some((value) => !Number.isInteger(value) || value < 0 || value > 255)) {
+  if (numbers.some((value) => value > 255)) {
     return null;
   }
 
@@ -560,6 +566,8 @@ async function probeAiEngineEndpoint(
   try {
     const response = await fetch(url, {
       headers,
+      // A redirect could leave the allowlisted host, so it is reported instead of followed.
+      redirect: "manual",
       signal: controller.signal,
     });
     const text = await response.text();
@@ -589,6 +597,7 @@ async function probeAiEngineTarget(
   input: z.infer<typeof AiEngineTargetSchema>,
 ): Promise<AiEngineProbeResult> {
   const normalized = normalizeAiEngineTargetInput(input);
+  assertAllowedRoutingTargetHost(config, normalized.host);
   const llamaUrl = `${buildAiEngineBaseUrl(normalized.protocol, normalized.host, normalized.port)}/v1/models`;
   const timeoutMs = Math.min(config.UPSTREAM_TIMEOUT_MS ?? 15000, 8000);
 
