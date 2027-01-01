@@ -157,4 +157,55 @@ describe("ai-engine target allowlist (fail closed)", () => {
     );
     await app.close();
   });
+
+  it("applies the allowlist to the probe without calling a denied host", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response("{}", { status: 200 })));
+    vi.stubGlobal("fetch", fetchMock);
+    const app = Fastify();
+    await backofficeRoutes(app, buildConfig({ ALLOWED_ROUTING_TARGET_HOSTS: "10.0.0.0/8" }));
+
+    // The last two are read by fetch() as octal/hex, so they are not the addresses they look like.
+    for (const host of ["203.0.113.10", "internal.example", "010.1.2.3", "0x0a.1.2.3"]) {
+      const denied = await app.inject({
+        method: "POST",
+        url: "/v1/backoffice/ai-engine/probe",
+        payload: { host, port: 7002 },
+      });
+      expect(denied.statusCode).toBe(400);
+      expect(denied.json().message).toContain("is not allowed by ALLOWED_ROUTING_TARGET_HOSTS");
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const allowed = await app.inject({
+      method: "POST",
+      url: "/v1/backoffice/ai-engine/probe",
+      payload: { host: "10.1.2.3", port: 7002 },
+    });
+    expect(allowed.statusCode).toBe(200);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://10.1.2.3:7002/v1/models",
+      expect.objectContaining({ redirect: "manual" }),
+    );
+    await app.close();
+  });
+
+  it("denies the probe with an empty allowlist in production", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const app = Fastify();
+    await backofficeRoutes(app, buildConfig());
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/v1/backoffice/ai-engine/probe",
+      payload: { host: "203.0.113.10", port: 7002 },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json().message).toContain("ALLOWED_ROUTING_TARGET_HOSTS is empty");
+    expect(fetchMock).not.toHaveBeenCalled();
+    await app.close();
+  });
 });
